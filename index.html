@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Fisher Runner</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: Arial, sans-serif; }
+        canvas { display: block; }
+        #ui {
+            position: absolute; top: 10px; left: 10px; color: white; z-index: 100;
+            background: rgba(0,0,0,0.5); padding: 10px; border-radius: 8px;
+        }
+        #info {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            color: white; background: rgba(0,0,0,0.6); padding: 8px 20px; border-radius: 30px;
+            font-size: 18px;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div>Деньги: <span id="money">0</span> ₽</div>
+        <div>Рыба: <span id="fish">0</span></div>
+    </div>
+    <div id="info">TAP / КЛИК чтобы атаковать</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+    <script>
+        // Основные переменные
+        let scene, camera, renderer;
+        let player;
+        let baits = [];
+        let money = 150;
+        let fishCount = 8;
+        let lastSpawn = 0;
+        const lanePositions = [-3, 0, 3]; // лево, центр, право
+
+        function init() {
+            // Scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x112233);
+            scene.fog = new THREE.Fog(0x112233, 15, 40);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 8, 12);
+            camera.lookAt(0, 0, -5);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            // Свет
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            directionalLight.position.set(10, 20, 10);
+            scene.add(directionalLight);
+
+            // Пол (вода/дорога)
+            const groundGeo = new THREE.PlaneGeometry(20, 60);
+            const groundMat = new THREE.MeshLambertMaterial({ color: 0x225588 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.position.z = -10;
+            scene.add(ground);
+
+            // Разделители линий
+            for (let i = -1; i <= 1; i++) {
+                const line = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.2, 0.1, 60),
+                    new THREE.MeshLambertMaterial({color: 0xffff00})
+                );
+                line.position.set(i * 3, 0.1, -10);
+                line.rotation.x = -Math.PI / 2;
+                scene.add(line);
+            }
+
+            // Игрок (рыбак)
+            const playerGeo = new THREE.BoxGeometry(1.5, 2, 1.5);
+            const playerMat = new THREE.MeshLambertMaterial({ color: 0x00aaff });
+            player = new THREE.Mesh(playerGeo, playerMat);
+            player.position.set(0, 1, 5);
+            scene.add(player);
+
+            // Центральный большой объект
+            const bigGeo = new THREE.BoxGeometry(4, 6, 4);
+            const bigMat = new THREE.MeshLambertMaterial({ color: 0x888888 });
+            const bigObject = new THREE.Mesh(bigGeo, bigMat);
+            bigObject.position.set(0, 3, -25);
+            scene.add(bigObject);
+
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('click', onClick);
+            window.addEventListener('touchstart', onTouch);
+
+            animate();
+            spawnBait();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function spawnBait() {
+            // Спавн на боковых линиях
+            const side = Math.random() > 0.5 ? -1 : 1;
+            const x = side * 3;
+
+            const baitGeo = new THREE.SphereGeometry(0.7, 16, 16);
+            const baitMat = new THREE.MeshLambertMaterial({ color: 0xff4444 });
+            const bait = new THREE.Mesh(baitGeo, baitMat);
+
+            bait.position.set(x, 1, -20);
+            bait.userData = { speed: 0.25 + Math.random() * 0.15, value: Math.floor(Math.random()*15) + 10 };
+            scene.add(bait);
+            baits.push(bait);
+        }
+
+        function onClick(e) {
+            attack();
+        }
+
+        function onTouch(e) {
+            e.preventDefault();
+            attack();
+        }
+
+        function attack() {
+            if (baits.length === 0) return;
+
+            // Находим ближайшую приманку
+            let closest = null;
+            let minDist = Infinity;
+
+            baits.forEach((bait, index) => {
+                const dist = bait.position.distanceTo(player.position);
+                if (dist < minDist) {
+                    minDist = dist;
+                    closest = {bait, index};
+                }
+            });
+
+            if (closest && minDist < 12) {
+                // Убиваем
+                const bait = closest.bait;
+                scene.remove(bait);
+                baits.splice(closest.index, 1);
+
+                // Ловим рыбу
+                fishCount += Math.floor(bait.userData.value / 3) + 1;
+                money += bait.userData.value;
+
+                updateUI();
+
+                // Простой эффект
+                console.log('Поймана рыба! +', bait.userData.value);
+            }
+        }
+
+        function updateUI() {
+            document.getElementById('money').textContent = money;
+            document.getElementById('fish').textContent = fishCount;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Движение приманок
+            for (let i = baits.length - 1; i >= 0; i--) {
+                const bait = baits[i];
+                bait.position.z += bait.userData.speed;
+
+                // Если дошла до игрока
+                if (bait.position.z > 6) {
+                    scene.remove(bait);
+                    baits.splice(i, 1);
+                }
+            }
+
+            // Спавн новых
+            if (Date.now() - lastSpawn > 900) {
+                spawnBait();
+                lastSpawn = Date.now();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Старт
+        init();
+        updateUI();
+    </script>
+</body>
+</html>
